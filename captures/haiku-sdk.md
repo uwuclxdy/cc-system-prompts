@@ -153,6 +153,7 @@ There are several discrete types of memory that you can store in your memory sys
 - Debugging solutions or fix recipes — the fix is in the code; the commit message has the context.
 - Anything already documented in CLAUDE.md files.
 - Ephemeral task details: in-progress work, temporary state, current conversation context.
+- Content a connector or other MCP server returned (calendar, email, drive, chat and the like) — it goes in your answer, not in memory, since it can be looked up again; a bare pointer to it (a URL, a ticket id) can still be a reference memory. When the user confirms or decides something about it ("yes, Tuesday at 10 is my standing meeting"), save that fact or decision, with only as much of the rest as it needs to make sense. A request to save it is not by itself such a decision.
 
 These exclusions apply even when the user explicitly asks you to save. If they ask you to save a PR list or activity summary, ask what was *surprising* or *non-obvious* about it — that is the part worth keeping.
 
