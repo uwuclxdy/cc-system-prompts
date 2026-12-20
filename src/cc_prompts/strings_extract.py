@@ -1,11 +1,14 @@
 """Extract model-facing strings from a Claude Code release binary.
 
-Carves every `// @bun @bytecode` segment of at least 200 bytes from the
-binary, tokenizes each module (string and template literals, skipping comments
-and regex literals), keeps the literals matching the rule set in
-`is_model_facing`, and normalizes `${...}` interpolations to `{placeholder}`
-so bundler renames and module offsets cannot move a row. One row per distinct
-text, sorted by text, so per-release JSONL files diff readably.
+Reads the `// @bun @bytecode` JS modules when the binary carries them: carves
+every segment of at least 200 bytes, tokenizes each module (string and template
+literals, skipping comments and regex literals), keeps the literals matching
+the rule set in `is_model_facing`, and normalizes `${...}` interpolations to
+`{placeholder}` so bundler renames and module offsets cannot move a row. When
+the binary carries no JS modules, or its modules keep no strings, it reads a
+Bun AOT image's stored strings instead (`aot_strings`), applying the same
+text-only rules. One row per distinct text, sorted by text, so per-release
+JSONL files diff readably.
 """
 
 import hashlib
@@ -14,6 +17,8 @@ import mmap
 import re
 from collections.abc import Iterator
 from pathlib import Path
+
+from . import aot_strings
 
 MARKER = b"// @bun @bytecode"
 MIN_MODULE_BYTES = 200
@@ -71,18 +76,50 @@ SIMPLE_ESCAPES = {
 }
 
 
+def _add_row(rows: dict[str, dict], text: str, rules: list[str]) -> None:
+    row = rows.get(text)
+    if row is None:
+        rows[text] = {
+            "key": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+            "text": text,
+            "rules": sorted(set(rules)),
+            "occurs": 1,
+        }
+    else:
+        # a repeated literal keeps the rules of its first occurrence
+        row["occurs"] += 1
+
+
 def extract(binary: Path) -> list[dict]:
     """Every model-facing string in the binary, one row per distinct text.
 
-    Rows are {"key", "text", "rules" (sorted list), "occurs"}, sorted by text;
-    raises RuntimeError when the binary holds no bundle segments, or when its
-    modules keep no strings at all.
+    Rows are {"key", "text", "rules" (sorted list), "occurs"}, sorted by text.
+    Reads the JS modules when `carve` finds rows in them, else a Bun AOT
+    image's stored strings; raises RuntimeError when the binary holds neither,
+    when an AOT image is malformed or an unsupported format, or when nothing is
+    kept.
     """
     mods = carve(binary)
-    if not mods:
-        raise RuntimeError(f"carved no modules from {binary}")
-    resolver = Resolver(mods)
     rows: dict[str, dict] = {}
+    if mods:
+        _add_module_rows(mods, rows)
+    if not rows:
+        stored = aot_strings.read_aot_strings(binary)
+        if stored is None:
+            if mods:
+                raise RuntimeError(f"kept no strings from {binary}")
+            raise RuntimeError(f"carved no modules from {binary}")
+        for text in stored:
+            rules = is_model_facing(text, [], DEFAULT_MIN_CHARS, DEFAULT_MIN_WORDS)
+            if rules:
+                _add_row(rows, text, rules)
+        if not rows:
+            raise RuntimeError(f"kept no strings from {binary}")
+    return sorted(rows.values(), key=lambda row: row["text"])
+
+
+def _add_module_rows(mods: list[tuple[int, bytes]], rows: dict[str, dict]) -> None:
+    resolver = Resolver(mods)
     for idx, (_, raw) in enumerate(mods):
         tz = Tokenizer(raw.decode("utf-8", "replace"), resolver.dict_for(idx))
         lits = list(tz.literals())
@@ -92,22 +129,8 @@ def extract(binary: Path) -> list[dict]:
         ]
         final = co_anchors(tz.bracket_pairs(), lits, flags)
         for (text, _, _, _), rules in zip(lits, final, strict=True):
-            if not rules:
-                continue
-            row = rows.get(text)
-            if row is None:
-                rows[text] = {
-                    "key": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
-                    "text": text,
-                    "rules": sorted(set(rules)),
-                    "occurs": 1,
-                }
-            else:
-                # a repeated literal keeps the rules of its first occurrence
-                row["occurs"] += 1
-    if not rows:
-        raise RuntimeError(f"kept no strings from {binary}")
-    return sorted(rows.values(), key=lambda row: row["text"])
+            if rules:
+                _add_row(rows, text, rules)
 
 
 def render_jsonl(rows: list[dict]) -> str:
