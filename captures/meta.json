@@ -1,6 +1,6 @@
 {
-  "version": "2.1.353",
-  "observed": "2026-12-20",
+  "version": "2.1.358",
+  "observed": "2026-12-26",
   "captures": {
     "opus.md": {
       "model": "claude-opus-5"
